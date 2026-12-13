@@ -83,15 +83,15 @@ def make_tts():
     provider = _env("PRAVAH_TTS", "cartesia")
     model = _env("PRAVAH_TTS_MODEL")
     voice = _env("PRAVAH_TTS_VOICE")
-    language = _env("PRAVAH_TTS_LANGUAGE") 
+    language = _env("PRAVAH_TTS_LANGUAGE")
     if provider == "cartesia":
         kwargs = {}
         if model:
             kwargs["model"] = model
         if voice:
             kwargs["voice"] = voice
-        if language:                             # new
-            kwargs["language"] = language 
+        if language:  # new
+            kwargs["language"] = language
         return cartesia.TTS(**kwargs)
     raise ValueError(f"Unknown PRAVAH_TTS provider: {provider}")
 
