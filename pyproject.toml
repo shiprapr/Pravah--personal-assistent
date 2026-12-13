@@ -9,8 +9,7 @@ description = "Pravah: a personal voice assistant that remembers you (LiveKit + 
 requires-python = ">=3.10, <3.15"
 
 dependencies = [
-    "livekit-agents[silero,speechmatics]~=1.8",
-    "livekit-plugins-ai-coustics~=0.3",
+    "livekit-agents[silero,mcp]~=1.8",
     "mem0ai>=2.2.1",
     "python-dotenv",
 ]
