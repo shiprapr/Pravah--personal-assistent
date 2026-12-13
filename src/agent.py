@@ -19,7 +19,8 @@ from livekit.agents import (
 from livekit.plugins import silero
 
 from prompts import GREETING, INSTRUCTIONS
-
+from livekit.agents import room_io   # add to the existing import list
+from livekit.plugins import ai_coustics, silero
 load_dotenv(".env.local")
 logger = logging.getLogger("pravah")
 
@@ -39,8 +40,7 @@ server = AgentServer()
 
 def prewarm(proc: JobProcess) -> None:
     # Load the voice activity detector once per worker, not once per call.
-    proc.userdata["vad"] = silero.VAD.load()
-
+    proc.userdata["vad"] = silero.VAD.load(activation_threshold=0.6)
 
 server.setup_fnc = prewarm
 
@@ -54,10 +54,23 @@ async def entrypoint(ctx: JobContext) -> None:
         tts=inference.TTS(
             model="fishaudio/s2.1-pro", voice="fa4c9eb3dccc4806b382b40d61c6b10a"
         ),
-        turn_handling=TurnHandlingOptions(turn_detection=inference.TurnDetector()),
+        turn_handling=TurnHandlingOptions(
+            turn_detection=inference.TurnDetector(),
+            preemptive_generation={"enabled": True},
+        ),
     )
 
-    await session.start(agent=Pravah(), room=ctx.room)
+    await session.start(
+        agent=Pravah(),
+        room=ctx.room,
+        room_options=room_io.RoomOptions(
+            audio_input=room_io.AudioInputOptions(
+                noise_cancellation=ai_coustics.audio_enhancement(
+                    model=ai_coustics.EnhancerModel.QUAIL_VF_S
+                ),
+            ),
+        ),
+    )
     await ctx.connect()
     await session.generate_reply(instructions=GREETING)
 
