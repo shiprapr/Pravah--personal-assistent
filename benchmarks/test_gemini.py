@@ -27,6 +27,10 @@ for model in ["gemini-3.8-flash", "gemini-3.5-flash", "gemini-2.5-flash"]:
             r = client.models.generate_content(
                 model=model, contents="Say hi in three words.", config=config
             )
-            print(f"{model:20} thinking={level or 'default':8} {time.time() - start:5.2f}s  {r.text!r}")
+            print(
+                f"{model:20} thinking={level or 'default':8} {time.time() - start:5.2f}s  {r.text!r}"
+            )
         except Exception as e:
-            print(f"{model:20} thinking={level or 'default':8} ERROR {type(e).__name__}: {str(e)[:150]}")
+            print(
+                f"{model:20} thinking={level or 'default':8} ERROR {type(e).__name__}: {str(e)[:150]}"
+            )
