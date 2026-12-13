@@ -45,7 +45,9 @@ def list_models() -> list[str]:
         with urllib.request.urlopen(req, timeout=15) as r:
             data = json.load(r)["data"]
     except urllib.error.HTTPError as e:
-        raise SystemExit(f"Listing models failed: {e.code} {e.read().decode()[:300]}") from None
+        raise SystemExit(
+            f"Listing models failed: {e.code} {e.read().decode()[:300]}"
+        ) from None
     skip = ("whisper", "tts", "guard", "playai", "orpheus", "distil")
     return sorted(m["id"] for m in data if not any(s in m["id"] for s in skip))
 
