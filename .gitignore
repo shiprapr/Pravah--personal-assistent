@@ -32,3 +32,6 @@ KMS
 
 # GitHub CLI
 .github/personal-instructions.md
+
+# Speaker voiceprints (biometric data, never commit)
+src/speakers.json
