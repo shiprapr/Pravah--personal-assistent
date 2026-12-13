@@ -148,28 +148,7 @@ benchmarks/        # LLM latency & tool-calling benchmarks
 .github/workflows/ # Ruff lint + format checks
 ```
 
----
 
-## 🧠 Engineering highlights
-
-- **Token budget as a design constraint.** Browser accessibility snapshots blew past rate limits, so I added context trimming in `llm_node`, a feature flag for heavy toolsets, and task-shaped MCP tools.
-- **Diagnosing from evidence.** A "tool called with tool_choice=none" error was traced from request *size* (about 900 tokens meant no tools were attached) to a disconnected MCP server and a prompt that still described tools.
-- **Voice-specific bugs.** Self-interruption from speaker echo, endpointing tuned for Hindi, and a tool-step budget (`max_tool_steps`) for multi-step browser tasks.
-- **Errors users can act on.** The exception chain is mapped to a spoken explanation (rate limit, bad key, missing tool, timeout).
-
----
-
-## 🗺️ Roadmap
-
-- [x] Real-time voice pipeline with swappable providers and latency metrics
-- [x] Browser control via Playwright MCP (behind a flag)
-- [x] Notion notes via my own MCP server
-- [ ] **Long-term memory** with Mem0: remember preferences and facts across sessions
-- [ ] Provider failover (`FallbackAdapter`) and evals in CI
-- [ ] Speaker recognition: respond only to the owner's voice
-- [ ] Automatic TTS language switching (English ↔ Hindi)
-
----
 
 ## 🙏 Credits
 
