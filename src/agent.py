@@ -5,6 +5,8 @@ Run locally:  uv run src/agent.py console
 
 import logging
 import os
+import sys
+from pathlib import Path
 
 from dotenv import load_dotenv
 
@@ -27,12 +29,21 @@ from livekit.agents import (
 from livekit.plugins import ai_coustics, silero
 
 from metrics_log import MetricsLogger
-from prompts import BROWSER_PLAYBOOK, GREETING, INSTRUCTIONS
+from prompts import (
+    BROWSER_PLAYBOOK,
+    GREETING,
+    INSTRUCTIONS,
+    NO_TOOLS_NOTE,
+    NOTES_PLAYBOOK,
+)
 from providers import describe, make_llm, make_stt, make_tts
 
 load_dotenv(".env.local")
 
 BROWSER_ON = os.getenv("PRAVAH_BROWSER", "off").strip().lower() == "on"
+
+NOTES_ON = os.getenv("PRAVAH_NOTES", "on").strip().lower() == "on"
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 logger = logging.getLogger("pravah")
 # logger.info("browser on: %s", BROWSER_ON)
@@ -86,6 +97,21 @@ class Pravah(Agent):
                 )
             )
             instructions += "\n" + BROWSER_PLAYBOOK
+        if NOTES_ON:
+            tools.append(
+                mcp.MCPToolset(
+                    id="notion",
+                    mcp_server=mcp.MCPServerStdio(
+                        command=sys.executable,
+                        args=["src/notion_mcp.py"],
+                        cwd=PROJECT_ROOT,
+                        client_session_timeout_seconds=20,
+                    ),
+                )
+            )
+            instructions += "\n" + NOTES_PLAYBOOK
+        if not tools:
+            instructions += "\n" + NO_TOOLS_NOTE
         super().__init__(instructions=instructions, tools=tools)
 
     async def llm_node(

@@ -2942,6 +2942,7 @@ name = "pravah"
 version = "1.0.0"
 source = { editable = "." }
 dependencies = [
+    { name = "httpx" },
     { name = "livekit-agents", version = "1.8.11", source = { registry = "https://pypi.org/simple" }, extra = ["cartesia", "deepgram", "google", "groq", "mcp", "silero"], marker = "python_full_version < '3.11'" },
     { name = "livekit-agents", version = "1.8.12", source = { registry = "https://pypi.org/simple" }, extra = ["cartesia", "deepgram", "google", "groq", "mcp", "silero"], marker = "python_full_version >= '3.11'" },
     { name = "livekit-plugins-ai-coustics" },
@@ -2958,6 +2959,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "httpx", specifier = ">=0.28.1" },
     { name = "livekit-agents", extras = ["cartesia", "deepgram", "google", "groq", "mcp", "silero"], specifier = "~=1.8" },
     { name = "livekit-plugins-ai-coustics", specifier = "~=0.3" },
     { name = "mem0ai", specifier = ">=2.2.1" },
