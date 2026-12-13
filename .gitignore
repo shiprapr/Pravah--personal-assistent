@@ -35,3 +35,7 @@ KMS
 
 # Speaker voiceprints (biometric data, never commit)
 src/speakers.json
+
+
+# metrics
+metrics/
