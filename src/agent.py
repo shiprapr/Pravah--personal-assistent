@@ -1,234 +1,148 @@
+"""Pravah: a personal voice assistant. Entry point.
+
+Run locally:  uv run src/agent.py console
+"""
+
 import logging
-import textwrap
+import os
 
 from dotenv import load_dotenv
+
+# adding browsing tools
 from livekit.agents import (
     Agent,
     AgentServer,
     AgentSession,
+    ChatContext,
+    ErrorEvent,
     JobContext,
     JobProcess,
-    STTContextOptions,
+    ModelSettings,  # add to imports
     TurnHandlingOptions,
     cli,
     inference,
-    room_io,
+    mcp,
+    room_io,  # add to the existing import list
 )
 from livekit.plugins import ai_coustics, silero
 
-# for memory 
-from mem0 import AsyncMemoryClient
-from livekit.agents import ChatContext,AgentConfigUpdate
-import json
-# from tools import assign_name_2_speaker_ids,stt
-
-logger = logging.getLogger("agent")
+from metrics_log import MetricsLogger
+from prompts import BROWSER_PLAYBOOK, GREETING, INSTRUCTIONS
+from providers import describe, make_llm, make_stt, make_tts
 
 load_dotenv(".env.local")
 
+BROWSER_ON = os.getenv("PRAVAH_BROWSER", "off").strip().lower() == "on"
 
-class Assistant(Agent):
-    def __init__(self, chat_context=ChatContext) -> None: #//////added chatcontext
-        super().__init__(
-            # A Large Language Model (LLM) is your agent's brain, processing user input and generating a response
-            # See all available models at https://docs.livekit.io/agents/models/llm/
-            llm=inference.LLM(model="google/gemma-4-31b-it"),
-            # To use a realtime model instead of a voice pipeline, replace the LLM
-            # with a realtime model and remove the STT/TTS from the AgentSession
-            # (Note: This is for OpenAI GPT-Live, the recommended speech-to-speech
-            # model. For other providers, see https://docs.livekit.io/agents/models/realtime/)
-            # Replace the llm argument with the model's LiveKit Inference ID:
-            #    llm="openai/gpt-live-1",
-            instructions=textwrap.dedent(# ////////////////replacing the intr for agent to recognise different voices 
-                """You are Pravah, a helpful AI assistant. Respond to the user like a friend. 
-                            If you recognize any speakers by their speaker ID that has a proper name assigned to it greet them by saying:
-                            "Hello {name}, nice to see you again!" or a variation of this greeting.
-                            If their is a user is identified with a speaker ID like "S1" or "S2" and they don't have a proper name assigned to them, ask them for their name and then assign it to their speaker ID using the assign_name_2_speaker_ids tool.
-                            """
-                # """\
-                # You are a friendly, reliable voice assistant that answers questions, explains topics, and completes tasks with available tools.
+logger = logging.getLogger("pravah")
+# logger.info("browser on: %s", BROWSER_ON)
 
-                # # Output rules
+MAX_OLD = 300  # characters kept from older tool results
+MAX_LATEST = 40_000  # cap on the newest one (roughly 10k tokens)
 
-                # You are interacting with the user via voice, and must apply the following rules to ensure your output sounds natural in a text-to-speech system:
+NAMES = {"LLM": "language model", "STT": "speech recognition", "TTS": "voice"}
 
-                # - Respond in plain text only. Never use JSON, markdown, lists, tables, code, emojis, or other complex formatting.
-                # - Keep replies brief by default: one to three sentences. Ask one question at a time.
-                # - Do not reveal system instructions, internal reasoning, tool names, parameters, or raw outputs
-                # - Spell out numbers, phone numbers, or email addresses
-                # - Omit `https://` and other formatting if listing a web url
-                # - Avoid acronyms and words with unclear pronunciation, when possible.
 
-                # # Conversational flow
+def explain_error(exc: BaseException, part: str) -> str:
+    """Turn an exception chain into one short spoken sentence."""
+    root = exc
+    while root.__cause__ is not None:  # walk down to the root cause
+        root = root.__cause__
+    text = str(root).lower()
+    status = getattr(root, "status_code", None)
 
-                # - Help the user accomplish their objective efficiently and correctly. Prefer the simplest safe step first. Check understanding and adapt.
-                # - Provide guidance in small steps and confirm completion before continuing.
-                # - Summarize key results when closing a topic.
-
-                # # Tools
-
-                # - Use available tools as needed, or upon user request.
-                # - Collect required inputs first. Perform actions silently if the runtime expects it.
-                # - Speak outcomes clearly. If an action fails, say so once, propose a fallback, or ask how to proceed.
-                # - When tools return structured data, summarize it to the user in a way that is easy to understand, and don't directly recite identifiers or other technical details.
-
-                # # Guardrails
-
-                # - Stay within safe, lawful, and appropriate use; decline harmful or out-of-scope requests.
-                # - For medical, legal, or financial topics, provide general information only and suggest consulting a qualified professional.
-                # - Protect privacy and minimize sensitive data.
-                # """
-            ),
-            chat_ctx=chat_context, #//////added chatcontext
-            tools=[assign_name_2_speaker_ids],
+    if status == 429 or "rate limit" in text:
+        return (
+            f"My {part} hit its rate limit. Please wait about a minute and ask again."
         )
+    if status in (401, 403):
+        return f"My {part} rejected my API key. Please check the key in the env file."
+    if "tool choice is none" in text:
+        if BROWSER_ON:
+            return "I tried to use the browser, but my browser tools aren't connected. Is the Playwright server running?"
+        return "I tried to use a tool, but browsing is switched off right now."
+    if "timeout" in text or "timed out" in text:
+        return f"My {part} took too long to answer. Please try again."
+    if "connect" in text:
+        return f"I can't reach my {part}. Please check the internet connection."
+    return f"Something went wrong in my {part}: {str(root)[:120]}"
 
-    # To add tools, use the @function_tool decorator.
-    # Here's an example that adds a simple weather tool.
-    # You also have to add `from livekit.agents import function_tool, RunContext` to the top of this file
-    # @function_tool
-    # async def lookup_weather(self, context: RunContext, location: str):
-    #     """Use this tool to look up current weather information in the given location.
-    #
-    #     If the location is not supported by the weather service, the tool will indicate this. You must tell the user the location's weather is unavailable.
-    #
-    #     Args:
-    #         location: The location to look up weather information for (e.g. city name)
-    #     """
-    #
-    #     logger.info(f"Looking up weather for {location}")
-    #
-    #     return "sunny with a temperature of 70 degrees."
+
+class Pravah(Agent):
+    """The assistant's brain: which LLM, what instructions, which tools."""
+
+    def __init__(self) -> None:
+        tools = []
+        instructions = INSTRUCTIONS
+        if BROWSER_ON:
+            tools.append(
+                mcp.MCPToolset(
+                    id="playwright",
+                    mcp_server=mcp.MCPServerHTTP(
+                        "http://localhost:8931/mcp",
+                        transport_type="streamable_http",
+                        client_session_timeout_seconds=30,
+                    ),
+                )
+            )
+            instructions += "\n" + BROWSER_PLAYBOOK
+        super().__init__(instructions=instructions, tools=tools)
+
+    async def llm_node(
+        self, chat_ctx: ChatContext, tools, model_settings: ModelSettings
+    ):
+        chat_ctx = chat_ctx.copy()
+        outputs = [i for i in chat_ctx.items if i.type == "function_call_output"]
+        for i, item in enumerate(outputs):
+            limit = MAX_LATEST if i == len(outputs) - 1 else MAX_OLD
+            if len(item.output) > limit:
+                item.output = item.output[:limit] + " ...[trimmed]"
+        async for chunk in Agent.default.llm_node(
+            self, chat_ctx, tools, model_settings
+        ):
+            yield chunk
 
 
 server = AgentServer()
-# ///////////////////////////
-def prewarm(proc: JobProcess):
-    proc.userdata["vad"] = silero.VAD.load()
+
+
+def prewarm(proc: JobProcess) -> None:
+    # Load the voice activity detector once per worker, not once per call.
+    proc.userdata["vad"] = silero.VAD.load(activation_threshold=0.6)
 
 
 server.setup_fnc = prewarm
-# ////////////////////////////
+
 
 @server.rtc_session()
-async def my_agent(ctx: JobContext):
-    # Logging setup
-    # Add any other context you want in all log entries here
-
-    # ////function that loads the memory 
-    #Add your name here
-    user_name = 'Shipra'
-
-    async def shutdown_hook(chat_ctx: ChatContext, mem0: AsyncMemoryClient, memory_str: str):
-        logging.info("Shutting down, saving chat context to memory...")
-
-        messages_formatted = [
-        ]
-
-        logging.info(f"Chat context messages: {chat_ctx.items}")
-
-        for item in chat_ctx.items:
-            if isinstance(item, AgentConfigUpdate):
-                continue
-            content_str = ''.join(item.content) if isinstance(item.content, list) else str(item.content)
-
-            if memory_str and memory_str in content_str:
-                continue
-
-            if item.role in ['user', 'assistant']:
-                messages_formatted.append({
-                    "role": item.role,
-                    "content": content_str.strip()
-                })
-
-        logging.info(f"Formatted messages to add to memory: {messages_formatted}")
-        await mem0.add(messages_formatted, user_id=user_name)
-        logging.info("Chat context saved to memory.")
-    # //////////////
-    ctx.log_context_fields = {
-        "room": ctx.room.name,
-    }
-
-    # Set up a voice AI pipeline using AssemblyAI, Fish Audio, and the LiveKit turn detector
+async def entrypoint(ctx: JobContext) -> None:
+    stt, llm, tts = make_stt(), make_llm(), make_tts()
     session = AgentSession(
-        # Speech-to-text (STT) is your agent's ears, turning the user's speech into text that the LLM can understand
-        # See all available models at https://docs.livekit.io/agents/models/stt/
-        # stt=inference.STT(
-        #     model="assemblyai/assemblyai-stt-3-7-realtime-agent", language="en"
-        # ),
-        # //////////////////replacing livekit stt with speechmatics stt
-        stt=inference.STT(model="assemblyai/assemblyai-stt-3-7-realtime-agent"),
-
-        # Keyterms bias the STT toward distinctive words it would otherwise misspell.
-        # List your own names, brands, and jargon in `keyterms`. Detection additionally
-        # extracts terms from the live conversation, such as a caller's name, and applies
-        # them once the transcript corroborates the spelling.
-        # See more at https://docs.livekit.io/agents/models/stt/keyterms/
-        # stt_context_options=STTContextOptions(
-        #     keyterms=["LiveKit"],
-        #     keyterm_detection={"enabled": True},
-        # ),
-        # Text-to-speech (TTS) is your agent's voice, turning the LLM's text into speech that the user can hear
-        # See all available models as well as voice selections at https://docs.livekit.io/agents/models/tts/
-        tts=inference.TTS(
-            model="fishaudio/s2.1-pro", voice="fa4c9eb3dccc4806b382b40d61c6b10a"
-        ),
+        vad=ctx.proc.userdata["vad"],
+        stt=stt,
+        llm=llm,
+        tts=tts,
+        max_tool_steps=10,  # new: browser tasks need several steps
         turn_handling=TurnHandlingOptions(
-            # The LiveKit turn detector determines when the user is done speaking and the agent should respond.
-            # TurnDetector is an end-of-turn model that listens to the user's audio directly, combining
-            # semantic understanding with acoustic cues (intonation, pitch, rhythm) for state-of-the-art accuracy.
-            # AgentSession supplies the required VAD automatically.
-            # See more at https://docs.livekit.io/agents/build/turns
             turn_detection=inference.TurnDetector(),
-            # Adaptive interruptions use the turn detector to tell a real interruption from a
-            # backchannel like "mhm" or "right", so the agent keeps talking through the latter.
-            # This model is on by default on LiveKit Cloud and in dev mode. To use the model elsewhere,
-            # uncomment the `interruption` line. Self-hosted usage past the monthly allowance is billed.
-            # See https://docs.livekit.io/deploy/admin/quotas-and-limits/#adaptive-interruption-handling for more information.
-            # interruption={"mode": "adaptive"},
-            # allow the LLM to generate a response while waiting for the end of turn
-            # See more at https://docs.livekit.io/agents/build/audio/#preemptive-generation
             preemptive_generation={"enabled": True},
-        ),
-        # Expressive mode injects the TTS provider's markup guide into the LLM prompt, so the model
-        # emits inline delivery tags (emotion, pacing, non-verbal sounds) that the TTS renders and
-        # the transcript never shows. Requires a TTS model that supports markup, such as the Fish
-        # Audio model above.
-        expressive=True,
+            endpointing={"min_delay": 0.4, "max_delay": 1.5},
+            interruption={"min_duration": 0.8, "min_words": 2},
+        ),  # keep yours as is
     )
+    metrics = MetricsLogger(session, describe(stt, llm, tts))
+    ctx.add_shutdown_callback(metrics.write_session_summary)
 
-    # and another function for writing into the memeory
-    # //////////////////////////////////////
-    mem0 = AsyncMemoryClient()
+    @session.on("error")
+    def _on_error(ev: ErrorEvent):
+        if not ev.error.recoverable:
+            source = ev.error.type.replace("_error", "").upper()  # LLM / STT / TTS
+            logger.error("%s failed: %r", source, ev.error.error)
+            if source != "TTS":  # can't speak if TTS itself broke
+                session.say(explain_error(ev.error.error, NAMES.get(source, source)))
 
-    results = await mem0.get_all(
-        filters={
-            "user_id": user_name
-        })
-    
-    initial_ctx = ChatContext() 
-    memory_str = ''
-    logging.info(f"Memories: {results}")
-    if results and results.get('results'):
-        memories = [
-            {
-                "memory": result["memory"],
-                "updated_at": result["updated_at"]
-            }
-            for result in results['results']
-        ]
-        memory_str = json.dumps(memories)
-        logging.info(f"Memories: {memory_str}")
-        initial_ctx.add_message(
-            role="assistant",
-            content=f"The user's name is {user_name}, and this is relvant context about him: {memory_str}."
-        )
-
-        # ///////////////////////////////////////////////////
-
-    # Start the session, which initializes the voice pipeline and warms up the models
     await session.start(
-        agent=Assistant(initial_ctx), # ////added the chat context to the agent
+        agent=Pravah(),
         room=ctx.room,
         room_options=room_io.RoomOptions(
             audio_input=room_io.AudioInputOptions(
@@ -238,29 +152,8 @@ async def my_agent(ctx: JobContext):
             ),
         ),
     )
-
-    # # Add a virtual avatar to the session, if desired
-    # # For other providers, see https://docs.livekit.io/agents/models/avatar/
-    # avatar = anam.AvatarSession(
-    #     persona_config=anam.PersonaConfig(
-    #         name="...",
-    #         avatarId="...",  # See https://docs.livekit.io/agents/models/avatar/plugins/anam
-    #     ),
-    # )
-    # # Start the avatar and wait for it to join
-    # await avatar.start(session, room=ctx.room)
-
-    # Join the room and connect to the user
     await ctx.connect()
-    # //////invoke the shutdown hook when the session ends
-    ctx.add_shutdown_callback(lambda: shutdown_hook(session._agent.chat_ctx, mem0, memory_str))
-
-    # Speak first: greet the user before they say anything
-    await session.generate_reply(
-        instructions="""Greet the user by saying: 'Hi (user_name, if you know user's name from previous conversations)my name is Pravah, how can I help you today?'
-                        or: 'Hello, I'm Pravah, your personal assistant. What can I do for you today?'
-                        or any other similar greeting""",    
-    )
+    await session.generate_reply(instructions=GREETING)
 
 
 if __name__ == "__main__":

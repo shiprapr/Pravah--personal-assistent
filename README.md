@@ -17,7 +17,8 @@
 
 - **Voice & Real-Time Transport:** [LiveKit](https://livekit.io) / LiveKit Agents SDK
 - **Memory Layer:** [Mem0](https://mem0.ai)
-- **LLM / STT / TTS:** OpenAI / Deepgram / Cartesia / ElevenLabs *(update with your specific providers)*
+- **LLM / STT / TTS:** LiveKit Inference (Gemma 4 / AssemblyAI / Fish Audio), configurable in `.env.local`
+- **Speaker recognition:** Speechmatics diarization
 - **Language:** Python 3.10+
 
 ---
@@ -46,9 +47,19 @@ User (Audio) ◄── TTS ◄── LLM (Prompt + Context) ◄┘
 - Python 3.10 or higher
 - A [LiveKit Cloud](https://livekit.io) account (or self-hosted LiveKit server)
 - A [Mem0](https://mem0.ai) API key (or self-hosted Mem0 setup)
-- API keys for your chosen AI providers (e.g., OpenAI, Deepgram, ElevenLabs)
+- [uv](https://docs.astral.sh/uv/) and the [LiveKit CLI](https://docs.livekit.io/home/cli/)
 
+### Run it
 
+```bash
+uv sync
+cp .env.example .env.local   # then fill in your keys
+uv run python src/agent.py download-files
+lk agent console              # talk to Pravah in your terminal
+```
 
+---
 
+## 🙏 Credits
 
+Pravah started from LiveKit's [agent-starter-python](https://github.com/livekit-examples/agent-starter-python) template (MIT). The memory, speaker naming and assistant logic are my own.

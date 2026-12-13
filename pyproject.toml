@@ -3,13 +3,13 @@ requires = ["setuptools>=61.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "agent-starter-python"
+name = "pravah"
 version = "1.0.0"
-description = "Simple voice AI assistant built with LiveKit Agents for Python"
+description = "Pravah: a personal voice assistant that remembers you (LiveKit + Mem0)"
 requires-python = ">=3.10, <3.15"
 
 dependencies = [
-    "livekit-agents[silero,speechmatics]~=1.8",
+    "livekit-agents[cartesia,deepgram,google,groq,mcp,silero]~=1.8",
     "livekit-plugins-ai-coustics~=0.3",
     "mem0ai>=2.2.1",
     "python-dotenv",

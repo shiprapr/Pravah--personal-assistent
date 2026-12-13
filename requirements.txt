@@ -1,2 +1,0 @@
-mem0ai
-livekit-agents[speechmatics,silero]~=1.8
