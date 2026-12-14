@@ -20,19 +20,23 @@ from livekit.agents import (
     JobContext,
     JobProcess,
     ModelSettings,  # add to imports
+    RunContext,
     TurnHandlingOptions,
     cli,
+    function_tool,
     inference,
     mcp,
     room_io,  # add to the existing import list
 )
 from livekit.plugins import ai_coustics, silero
 
+from memory import Memory
 from metrics_log import MetricsLogger
 from prompts import (
     BROWSER_PLAYBOOK,
     GREETING,
     INSTRUCTIONS,
+    MEMORY_PLAYBOOK,
     NO_TOOLS_NOTE,
     NOTES_PLAYBOOK,
 )
@@ -83,6 +87,10 @@ class Pravah(Agent):
     """The assistant's brain: which LLM, what instructions, which tools."""
 
     def __init__(self) -> None:
+        self.memory = Memory()
+        self.speaker_id = os.getenv(
+            "PRAVAH_OWNER_ID", "owner"
+        )  # 4b will set this per turn
         tools = []
         instructions = INSTRUCTIONS
         if BROWSER_ON:
@@ -112,6 +120,7 @@ class Pravah(Agent):
             instructions += "\n" + NOTES_PLAYBOOK
         if not tools:
             instructions += "\n" + NO_TOOLS_NOTE
+        instructions += "\n" + MEMORY_PLAYBOOK
         super().__init__(instructions=instructions, tools=tools)
 
     async def llm_node(
@@ -127,6 +136,60 @@ class Pravah(Agent):
             self, chat_ctx, tools, model_settings
         ):
             yield chunk
+
+    async def on_user_turn_completed(self, turn_ctx, new_message) -> None:
+        text = new_message.text_content or ""
+        facts = await self.memory.recall(self.speaker_id, text)
+        if facts:
+            turn_ctx.add_message(
+                role="assistant",
+                content="What you remember about this person:\n- " + "\n- ".join(facts),
+            )
+        self.memory.remember_later(self.speaker_id, text)
+
+    @function_tool
+    async def what_do_you_remember(self, context: RunContext) -> str:
+        """List everything you remember about the person speaking."""
+        facts = await self.memory.everything(self.speaker_id)
+        return "\n".join(facts) or "Nothing remembered yet."
+
+    @function_tool
+    async def forget_everything(
+        self, context: RunContext, confirmed: bool = False
+    ) -> str:
+        """Erase all memories of the person speaking. Only when they explicitly ask."""
+        if not confirmed:
+            return (
+                "Ask the user to confirm they want you to forget everything about them."
+            )
+        await self.memory.forget_all(self.speaker_id)
+        return "All memories of this person were deleted."
+
+    @function_tool
+    async def forget_fact(
+        self, context: RunContext, about: str, confirmed: bool = False
+    ) -> str:
+        """Forget ONE specific thing about the person (e.g. a secret), keeping all other memories.
+        First call without confirmed to find it, ask the user, then call again with confirmed=true."""
+        if not confirmed:
+            matches = await self.memory.find(self.speaker_id, about)
+            if not matches:
+                return "Nothing like that is remembered."
+            self._forget_candidate = matches[0]
+            return f"Closest memory: '{matches[0]['memory']}'. Ask the user to confirm forgetting it."
+        cand = getattr(self, "_forget_candidate", None)
+        if cand is None:
+            return "Call forget_fact without confirmed first."
+        await self.memory.forget_one(cand["id"])
+        self._forget_candidate = None
+        return "Forgotten."
+
+    @function_tool
+    async def remember(self, context: RunContext, fact: str) -> str:
+        """Save a personal fact about the person speaking (name, preferences, family,
+        habits) to long-term memory. Use this, never Notion notes, for facts about them."""
+        self.memory.remember_later(self.speaker_id, fact)
+        return "Remembered."
 
 
 server = AgentServer()
@@ -167,8 +230,10 @@ async def entrypoint(ctx: JobContext) -> None:
             if source != "TTS":  # can't speak if TTS itself broke
                 session.say(explain_error(ev.error.error, NAMES.get(source, source)))
 
+    pravah = Pravah()
+    ctx.add_shutdown_callback(pravah.memory.flush)
     await session.start(
-        agent=Pravah(),
+        agent=pravah,
         room=ctx.room,
         room_options=room_io.RoomOptions(
             audio_input=room_io.AudioInputOptions(

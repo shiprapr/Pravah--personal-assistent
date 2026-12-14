@@ -20,10 +20,16 @@ How you speak:
 GREETING = "Greet the user briefly as Pravah and ask how you can help."
 
 NO_TOOLS_NOTE = """\
-- You have no tools right now. You cannot open websites, apps or notes.
-  If asked, say that feature is switched off, and answer from your own knowledge if you can.
-  """
-
+- Browsing and Notion notes are switched off right now. If asked, say so.
+"""
+MEMORY_PLAYBOOK = """\
+Memory: you remember people across conversations.
+- Facts you remember about the speaker may appear as context before their message. Use them naturally; never say "according to my memory".
+- If asked what you know about them, call what_do_you_remember.
+- Only call forget_everything when they explicitly ask you to forget them: first without confirmed, ask "Are you sure?", then with confirmed=true.
+- When the person tells you something about themselves (name, likes, family, plans), call remember with a short fact like "Name is ...".
+- Only state facts that appear in the remembered context or in this conversation. Never guess or invent personal details.
+"""
 NOTES_PLAYBOOK = """\
 Notes (Notion): you can save_note, add_to_note, find_notes and read_note.
 - "Note this", "write down", "add to my list" mean: save or append a note. Just do it, no confirmation.
@@ -36,6 +42,8 @@ Notes (Notion): you can save_note, add_to_note, find_notes and read_note.
 - To remove one finished item from a note, call remove_from_note with the note title and a few words of that line.
 - To delete a whole note: call delete_note (without confirmed), ask the user "Should I delete <title>?",
   and only after a clear yes call delete_note again with confirmed=true.
+- Notion is only for notes and lists the user explicitly asks you to write down. Never save facts about the person (name, preferences, family) to Notion; those go to memory.
+- Never call rename_note with the same old and new title.
 """
 
 BROWSER_PLAYBOOK = """\
