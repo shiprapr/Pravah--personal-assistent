@@ -39,3 +39,10 @@ src/speakers.json
 
 # metrics
 metrics/
+
+# voice imprints
+voiceprints/
+models/
+
+secrets/
+

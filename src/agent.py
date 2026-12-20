@@ -3,14 +3,16 @@
 Run locally:  uv run src/agent.py console
 """
 
+import asyncio
 import logging
 import os
 import sys
+import time
+from collections.abc import AsyncIterable
 from pathlib import Path
 
 from dotenv import load_dotenv
-
-# adding browsing tools
+from livekit import rtc
 from livekit.agents import (
     Agent,
     AgentServer,
@@ -19,17 +21,18 @@ from livekit.agents import (
     ErrorEvent,
     JobContext,
     JobProcess,
-    ModelSettings,  # add to imports
+    ModelSettings,
     RunContext,
     TurnHandlingOptions,
     cli,
     function_tool,
     inference,
     mcp,
-    room_io,  # add to the existing import list
+    room_io,
 )
 from livekit.plugins import ai_coustics, silero
 
+import voice_id
 from memory import Memory
 from metrics_log import MetricsLogger
 from prompts import (
@@ -45,17 +48,19 @@ from providers import describe, make_llm, make_stt, make_tts
 load_dotenv(".env.local")
 
 BROWSER_ON = os.getenv("PRAVAH_BROWSER", "off").strip().lower() == "on"
-
 NOTES_ON = os.getenv("PRAVAH_NOTES", "on").strip().lower() == "on"
+VOICE_ON = os.getenv("PRAVAH_VOICE", "off").strip().lower() == "on"
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-
 logger = logging.getLogger("pravah")
-# logger.info("browser on: %s", BROWSER_ON)
 
 MAX_OLD = 300  # characters kept from older tool results
 MAX_LATEST = 40_000  # cap on the newest one (roughly 10k tokens)
 
 NAMES = {"LLM": "language model", "STT": "speech recognition", "TTS": "voice"}
+NOT_RECOGNISED = (
+    "This voice isn't recognised, so nothing about this person may be saved "
+    "or revealed, in memory or in Notion notes. Just continue the conversation."
+)
 
 
 def explain_error(exc: BaseException, part: str) -> str:
@@ -83,14 +88,39 @@ def explain_error(exc: BaseException, part: str) -> str:
     return f"Something went wrong in my {part}: {str(root)[:120]}"
 
 
+def guest_view(items: list, guest_from: str) -> list:
+    """What the LLM may see while an unrecognised voice is talking.
+
+    Keeps the system instructions and everything from the guest's first message on,
+    and drops the owner's earlier turns, so the model cannot repeat the owner's name
+    or facts from chat history. A prompt rule alone was not enough (it leaked).
+    """
+    start = next((i for i, it in enumerate(items) if it.id == guest_from), None)
+    if start is None:  # guest message not found: start from the latest user message
+        users = [i for i, it in enumerate(items) if getattr(it, "role", None) == "user"]
+        start = users[-1] if users else len(items)
+    rules = [
+        it
+        for it in items[:start]
+        if it.type == "message" and it.role in ("system", "developer")
+    ]
+    return rules + list(items[start:])
+
+
 class Pravah(Agent):
     """The assistant's brain: which LLM, what instructions, which tools."""
 
-    def __init__(self) -> None:
+    def __init__(self, voice_model=None) -> None:
         self.memory = Memory()
-        self.speaker_id = os.getenv(
-            "PRAVAH_OWNER_ID", "owner"
-        )  # 4b will set this per turn
+        self.voices = voice_id.VoiceBook(voice_model) if voice_model else None
+        self.turn_audio = voice_id.TurnAudio()
+        self.speaker_id = (
+            voice_id.UNKNOWN if self.voices else os.getenv("PRAVAH_OWNER_ID", "owner")
+        )
+        self._forget_candidate = None
+        # id of the first message from an unrecognised voice; while set, the LLM
+        # sees only the instructions and the guest's own part of the conversation
+        self._guest_from: str | None = None
         tools = []
         instructions = INSTRUCTIONS
         if BROWSER_ON:
@@ -127,6 +157,8 @@ class Pravah(Agent):
         self, chat_ctx: ChatContext, tools, model_settings: ModelSettings
     ):
         chat_ctx = chat_ctx.copy()
+        if self._guest_from:
+            chat_ctx.items = guest_view(chat_ctx.items, self._guest_from)
         outputs = [i for i in chat_ctx.items if i.type == "function_call_output"]
         for i, item in enumerate(outputs):
             limit = MAX_LATEST if i == len(outputs) - 1 else MAX_OLD
@@ -137,19 +169,74 @@ class Pravah(Agent):
         ):
             yield chunk
 
+    async def stt_node(
+        self, audio: AsyncIterable[rtc.AudioFrame], model_settings: ModelSettings
+    ):
+        # copy each mic frame into the turn buffer, then pass it on to Deepgram unchanged
+        async def tee():
+            async for frame in audio:
+                if self.voices:
+                    self.turn_audio.feed(
+                        frame.data, frame.sample_rate, frame.num_channels
+                    )
+                yield frame
+
+        async for event in Agent.default.stt_node(self, tee(), model_settings):
+            yield event
+
+    async def _identify_speaker(self) -> None:
+        if not self.voices:
+            return
+        audio = self.turn_audio.take()
+        if audio is None:  # turn too short ("haan", "ok"): keep the last speaker
+            return
+        start = time.perf_counter()
+        name, score = await asyncio.to_thread(self.voices.identify, audio)
+        logger.info(
+            "speaker=%s score=%.2f in %.0f ms",
+            name,
+            score,
+            (time.perf_counter() - start) * 1000,
+        )
+        self.speaker_id = name
+
     async def on_user_turn_completed(self, turn_ctx, new_message) -> None:
+        previous = self.speaker_id
+        await self._identify_speaker()
+        if self.speaker_id == voice_id.UNKNOWN:
+            if previous != voice_id.UNKNOWN or self._guest_from is None:
+                self._guest_from = new_message.id  # hide everything before this
+            turn_ctx.add_message(
+                role="system",
+                content=(
+                    "SPEAKER CHECK: the person speaking now is NOT the owner; their voice "
+                    "is not recognised. Nothing said earlier in this conversation about the "
+                    "owner (name, facts) applies to them, so never reveal it. Do not save "
+                    "anything about them anywhere: no memory tools and no Notion notes. If "
+                    "they say their name, just use it while talking."
+                ),
+            )
+            return
+        self._guest_from = None  # owner is back: full history again
+        if previous == voice_id.UNKNOWN:
+            turn_ctx.add_message(role="system", content="The owner is speaking again.")
+        turn_ctx.add_message(
+            role="assistant", content=f"(Current speaker: {self.speaker_id})"
+        )
         text = new_message.text_content or ""
-        facts = await self.memory.recall(self.speaker_id, text)
+        facts = await self.memory.profile(self.speaker_id)  # cached, no network call
         if facts:
             turn_ctx.add_message(
                 role="assistant",
-                content="What you remember about this person:\n- " + "\n- ".join(facts),
+                content="What you know about this person:\n- " + "\n- ".join(facts),
             )
         self.memory.remember_later(self.speaker_id, text)
 
     @function_tool
     async def what_do_you_remember(self, context: RunContext) -> str:
         """List everything you remember about the person speaking."""
+        if self.speaker_id == voice_id.UNKNOWN:
+            return NOT_RECOGNISED
         facts = await self.memory.everything(self.speaker_id)
         return "\n".join(facts) or "Nothing remembered yet."
 
@@ -158,6 +245,9 @@ class Pravah(Agent):
         self, context: RunContext, confirmed: bool = False
     ) -> str:
         """Erase all memories of the person speaking. Only when they explicitly ask."""
+        if self.speaker_id == voice_id.UNKNOWN:
+            return NOT_RECOGNISED
+        self.memory.discard_recent(self.speaker_id)  # don't save the request itself
         if not confirmed:
             return (
                 "Ask the user to confirm they want you to forget everything about them."
@@ -169,18 +259,25 @@ class Pravah(Agent):
     async def forget_fact(
         self, context: RunContext, about: str, confirmed: bool = False
     ) -> str:
-        """Forget ONE specific thing about the person (e.g. a secret), keeping all other memories.
-        First call without confirmed to find it, ask the user, then call again with confirmed=true."""
+        """Forget ONE specific thing about the person (e.g. a secret), keeping all other
+        memories. First call without confirmed to find it, ask the user, then call again
+        with confirmed=true."""
+        if self.speaker_id == voice_id.UNKNOWN:
+            return NOT_RECOGNISED
+        self.memory.discard_recent(self.speaker_id)  # don't save the request itself
         if not confirmed:
             matches = await self.memory.find(self.speaker_id, about)
             if not matches:
                 return "Nothing like that is remembered."
             self._forget_candidate = matches[0]
-            return f"Closest memory: '{matches[0]['memory']}'. Ask the user to confirm forgetting it."
-        cand = getattr(self, "_forget_candidate", None)
+            return (
+                f"Closest memory: '{matches[0]['memory']}'. "
+                "Ask the user to confirm forgetting it."
+            )
+        cand = self._forget_candidate
         if cand is None:
             return "Call forget_fact without confirmed first."
-        await self.memory.forget_one(cand["id"])
+        await self.memory.forget_one(cand["id"], cand["memory"])
         self._forget_candidate = None
         return "Forgotten."
 
@@ -188,16 +285,20 @@ class Pravah(Agent):
     async def remember(self, context: RunContext, fact: str) -> str:
         """Save a personal fact about the person speaking (name, preferences, family,
         habits) to long-term memory. Use this, never Notion notes, for facts about them."""
-        self.memory.remember_later(self.speaker_id, fact)
+        if self.speaker_id == voice_id.UNKNOWN:
+            return NOT_RECOGNISED
+        self.memory.remember_later(self.speaker_id, fact, refresh=True)
         return "Remembered."
 
 
-server = AgentServer()
+server = AgentServer(initialize_process_timeout=60)  # the voice model needs >10 s
 
 
 def prewarm(proc: JobProcess) -> None:
     # Load the voice activity detector once per worker, not once per call.
     proc.userdata["vad"] = silero.VAD.load(activation_threshold=0.6)
+    if VOICE_ON:
+        proc.userdata["voice_model"] = voice_id.load_model()
 
 
 server.setup_fnc = prewarm
@@ -211,13 +312,13 @@ async def entrypoint(ctx: JobContext) -> None:
         stt=stt,
         llm=llm,
         tts=tts,
-        max_tool_steps=10,  # new: browser tasks need several steps
+        max_tool_steps=10,
         turn_handling=TurnHandlingOptions(
             turn_detection=inference.TurnDetector(),
             preemptive_generation={"enabled": True},
             endpointing={"min_delay": 0.4, "max_delay": 1.5},
             interruption={"min_duration": 0.8, "min_words": 2},
-        ),  # keep yours as is
+        ),
     )
     metrics = MetricsLogger(session, describe(stt, llm, tts))
     ctx.add_shutdown_callback(metrics.write_session_summary)
@@ -230,8 +331,19 @@ async def entrypoint(ctx: JobContext) -> None:
             if source != "TTS":  # can't speak if TTS itself broke
                 session.say(explain_error(ev.error.error, NAMES.get(source, source)))
 
-    pravah = Pravah()
-    ctx.add_shutdown_callback(pravah.memory.flush)
+    pravah = Pravah(voice_model=ctx.proc.userdata.get("voice_model"))
+
+    @session.on("user_state_changed")
+    def _on_user_state(ev):
+        if ev.new_state == "speaking":  # chatter between turns isn't the next speaker
+            pravah.turn_audio.clear()
+
+    ctx.add_shutdown_callback(pravah.memory.flush)  # saves this session's memories
+    first_user = "owner" if pravah.voices else pravah.speaker_id
+    warmup = asyncio.create_task(pravah.memory.warmup(first_user))
+    pravah.memory._pending.add(warmup)  # keep a reference so it isn't garbage-collected
+    warmup.add_done_callback(pravah.memory._pending.discard)
+
     await session.start(
         agent=pravah,
         room=ctx.room,
