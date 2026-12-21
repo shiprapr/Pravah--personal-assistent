@@ -1,0 +1,5 @@
+node_modules/
+dist/
+# the background video is a licensed stock clip: keep it out of the public repo
+public/media/*
+!public/media/README.md

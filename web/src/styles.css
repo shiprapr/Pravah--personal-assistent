@@ -1,0 +1,197 @@
+/* ───────── Pravah UI: deep-sea glass ─────────
+   Everything floats over the full-screen WebGL stage (video + water ball).
+   .glass  = frosted panel (transcript, control bar, chips)
+   .bubble = transparent soap-bubble button
+*/
+:root {
+  --ink: #eaf8ff;
+  --ink-dim: rgba(220, 242, 255, 0.72);
+  --aqua: #7fdcff;
+  --panel: rgba(6, 30, 52, 0.32);
+  --panel-line: rgba(190, 235, 255, 0.22);
+  --danger: #ff7a8a;
+  --shadow: 0 10px 30px rgba(0, 12, 28, 0.35);
+  font-family: 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  color: var(--ink);
+  color-scheme: dark;
+}
+/* shallow = brighter water; text stays light, panels get a darker tint so it stays readable */
+[data-theme='shallow'] {
+  --ink-dim: rgba(240, 250, 255, 0.85);
+  --aqua: #d6f6ff;
+  --panel: rgba(4, 40, 66, 0.30);
+  --panel-line: rgba(255, 255, 255, 0.42);
+}
+[data-theme='shallow'] .app { text-shadow: 0 1px 10px rgba(0, 30, 55, 0.55); }
+
+* { box-sizing: border-box; }
+html, body, #root { margin: 0; height: 100%; overflow: hidden; background: #04121f; }
+button, input { font: inherit; color: inherit; }
+
+/* ───────── stage (video + ball) ───────── */
+.stage { position: fixed; inset: 0; z-index: 0; }
+.ball-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.bg-video { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+.bg-video.visible { inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 1; }
+.ball-fallback {
+  position: absolute; left: 50%; top: 46%; width: min(48vh, 70vw); aspect-ratio: 1; translate: -50% -50%;
+  border-radius: 50%;
+  background: radial-gradient(circle at 32% 28%, rgba(255,255,255,.6), rgba(140,220,255,.15) 30%, rgba(40,140,200,.12) 70%, rgba(200,240,255,.35));
+  box-shadow: inset 0 0 40px rgba(200,240,255,.35);
+  animation: breathe 5s ease-in-out infinite;
+}
+@keyframes breathe { 50% { scale: 1.03; } }
+.vignette {
+  position: absolute; inset: 0; pointer-events: none;
+  background: radial-gradient(ellipse at 50% 45%, transparent 45%, rgba(1, 10, 20, 0.55) 100%);
+}
+[data-theme='shallow'] .vignette { background: radial-gradient(ellipse at 50% 45%, transparent 55%, rgba(220, 245, 255, 0.35) 100%); }
+
+/* ───────── layout ───────── */
+.app {
+  position: relative; z-index: 1; height: 100%;
+  display: flex; flex-direction: column;
+  padding: max(16px, env(safe-area-inset-top)) 20px max(18px, env(safe-area-inset-bottom));
+  pointer-events: none; /* let the stage show through; children re-enable */
+}
+.app > * { pointer-events: auto; }
+
+.topbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.brand { display: flex; align-items: center; gap: 10px; font-weight: 600; font-size: 1.15rem; letter-spacing: 0.04em; text-shadow: 0 1px 8px rgba(0,0,0,.25); }
+.chips { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.chip { display: inline-flex; align-items: center; gap: 7px; padding: 6px 12px; border-radius: 999px; font-size: 0.8rem; white-space: nowrap; }
+.chip .dot { width: 7px; height: 7px; border-radius: 50%; background: #ffd27a; box-shadow: 0 0 8px currentColor; }
+.chip.ok .dot { background: #6ff0b4; }
+.chip.owner { border-color: rgba(111, 240, 180, 0.5); }
+.chip.guest { border-color: rgba(255, 196, 110, 0.6); }
+
+/* ───────── glass panels ───────── */
+.glass {
+  background: var(--panel);
+  border: 1px solid var(--panel-line);
+  backdrop-filter: blur(14px) saturate(150%);
+  -webkit-backdrop-filter: blur(14px) saturate(150%);
+  box-shadow: var(--shadow), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+}
+
+/* ───────── bubble buttons ─────────
+   Layers, from back to front:
+   1. almost clear body with a faint blue tint at the rim (radial-gradient)
+   2. iridescent soap-film rim (::before, a conic gradient masked to a thin ring)
+   3. the bright window highlight top-left and a small one bottom-right (::after)
+   Blur behind it makes the video wobble through it like through a real bubble. */
+.bubble {
+  position: relative; isolation: isolate;
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.38);
+  border-radius: 999px;
+  cursor: pointer;
+  color: var(--ink);
+  font-weight: 550;
+  text-shadow: 0 1px 6px rgba(0, 20, 40, 0.25);
+  background:
+    radial-gradient(circle at 50% 50%, rgba(255,255,255,0.02) 0 48%, rgba(150,225,255,0.10) 70%, rgba(255,255,255,0.28) 100%);
+  backdrop-filter: blur(5px) saturate(160%) brightness(1.08);
+  -webkit-backdrop-filter: blur(5px) saturate(160%) brightness(1.08);
+  box-shadow:
+    inset 0 0 14px rgba(255, 255, 255, 0.22),
+    inset -5px -7px 14px rgba(90, 210, 255, 0.16),
+    inset 5px 6px 12px rgba(255, 170, 235, 0.10),
+    0 8px 22px rgba(0, 16, 34, 0.30);
+  transition: transform 0.25s cubic-bezier(.3,1.6,.5,1), box-shadow 0.25s, background-color 0.25s;
+}
+.bubble::before { /* soap-film rim */
+  content: ''; position: absolute; inset: -1px; border-radius: inherit; z-index: -1; pointer-events: none;
+  padding: 2px;
+  background: conic-gradient(from 200deg, rgba(255,140,220,.55), rgba(120,220,255,.55), rgba(160,255,200,.45), rgba(255,230,140,.45), rgba(255,140,220,.55));
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+  opacity: 0.55;
+  animation: film 9s linear infinite;
+}
+.bubble::after { /* window highlights */
+  content: ''; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+  background:
+    radial-gradient(ellipse 34% 22% at 30% 22%, rgba(255,255,255,0.85), rgba(255,255,255,0) 70%),
+    radial-gradient(circle 7% at 74% 78%, rgba(255,255,255,0.55), rgba(255,255,255,0) 70%);
+  mix-blend-mode: screen;
+}
+@keyframes film { to { filter: hue-rotate(360deg); } }
+.bubble:hover:not(:disabled) { transform: scale(1.06); box-shadow: inset 0 0 18px rgba(255,255,255,.3), inset -5px -7px 14px rgba(90,210,255,.22), inset 5px 6px 12px rgba(255,170,235,.14), 0 10px 28px rgba(0,16,34,.36); }
+.bubble:active:not(:disabled) { transform: scale(0.94); }
+.bubble:focus-visible { outline: 2px solid var(--aqua); outline-offset: 3px; }
+.bubble:disabled { opacity: 0.55; cursor: default; }
+.bubble.icon { width: 52px; height: 52px; padding: 0; }
+.bubble.icon.small { width: 42px; height: 42px; }
+.bubble.icon.tiny { width: 30px; height: 30px; }
+.bubble.pill { padding: 0 22px; height: 52px; border-radius: 999px; }
+.bubble.pill::after { background: radial-gradient(ellipse 30% 30% at 18% 28%, rgba(255,255,255,.75), transparent 70%), radial-gradient(ellipse 8% 18% at 90% 72%, rgba(255,255,255,.45), transparent 70%); }
+.bubble.big { height: 64px; padding: 0 40px; font-size: 1.1rem; font-weight: 600; letter-spacing: 0.02em; }
+.bubble.on { background-color: rgba(127, 220, 255, 0.16); }
+.bubble.off { background-color: rgba(255, 122, 138, 0.20); }
+.bubble.danger { background-color: rgba(255, 90, 110, 0.26); border-color: rgba(255, 180, 190, 0.5); }
+.bubble.field { cursor: text; justify-content: flex-start; flex: 1; min-width: 0; padding: 0 20px; outline: none; }
+.bubble.field::placeholder { color: var(--ink-dim); }
+.bubble.field:focus { box-shadow: inset 0 0 14px rgba(255,255,255,.28), 0 0 0 2px rgba(127,220,255,.45), 0 8px 22px rgba(0,16,34,.3); }
+@media (prefers-reduced-motion: reduce) { .bubble::before { animation: none; } .bubble { transition: none; } }
+
+/* ───────── welcome ───────── */
+.welcome {
+  flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: flex-end;
+  text-align: center; gap: 14px; padding-bottom: 6vh;
+}
+.welcome h1 { margin: 0; font-size: clamp(2.4rem, 6vw, 4rem); font-weight: 650; letter-spacing: 0.06em; text-shadow: 0 2px 24px rgba(0, 40, 70, 0.6); }
+.tagline { margin: 0 0 10px; color: var(--ink-dim); max-width: 34ch; }
+.fine { margin: 6px 0 0; font-size: 0.8rem; color: var(--ink-dim); }
+
+/* ───────── session ───────── */
+.session { flex: 1; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; gap: 16px; min-height: 0; }
+.caption { text-align: center; max-width: min(640px, 92vw); min-height: 84px; }
+.state { display: inline-block; font-size: 0.78rem; letter-spacing: 0.14em; text-transform: uppercase; color: var(--aqua); }
+.caption p { margin: 8px 0 0; color: var(--ink-dim); line-height: 1.45; text-shadow: 0 1px 10px rgba(0,0,0,.35); }
+.caption .last-line { color: var(--ink); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+
+.session.chat-open { justify-content: flex-end; }
+.transcript {
+  width: min(720px, 100%); flex: 0 1 auto; max-height: 44vh; overflow-y: auto;
+  border-radius: 24px; padding: 18px 18px 8px;
+  scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.25) transparent;
+}
+.transcript .empty { color: var(--ink-dim); text-align: center; margin: 6px 0 12px; }
+.msg { display: flex; flex-direction: column; margin-bottom: 12px; max-width: 85%; }
+.msg .who { font-size: 0.7rem; letter-spacing: 0.1em; text-transform: uppercase; color: var(--ink-dim); margin: 0 12px 3px; }
+.msg p { margin: 0; padding: 10px 14px; border-radius: 18px; line-height: 1.45; white-space: pre-wrap; }
+.msg.pravah p { background: rgba(127, 220, 255, 0.12); border: 1px solid rgba(190, 235, 255, 0.18); border-top-left-radius: 6px; }
+.msg.mine { align-self: flex-end; align-items: flex-end; margin-left: auto; }
+.msg.mine p { background: rgba(255, 255, 255, 0.14); border: 1px solid rgba(255, 255, 255, 0.22); border-top-right-radius: 6px; }
+
+/* ───────── control bar ───────── */
+.controlbar { width: min(560px, 100%); border-radius: 34px; padding: 12px; display: flex; flex-direction: column; gap: 12px; }
+.chat-input { display: flex; gap: 10px; }
+.buttons { display: flex; align-items: center; justify-content: center; gap: 14px; }
+.mic-group { display: flex; align-items: center; gap: 4px; }
+.picker { position: relative; }
+.menu {
+  position: absolute; bottom: calc(100% + 12px); left: 50%; translate: -50% 0;
+  list-style: none; margin: 0; padding: 6px; border-radius: 18px; min-width: 240px; max-width: 80vw; z-index: 5;
+  background: rgba(5, 28, 48, 0.82); /* more solid than other glass: it sits over text */
+}
+.menu li button { width: 100%; text-align: left; background: none; border: 0; padding: 9px 12px; border-radius: 12px; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.menu li button:hover, .menu li button.active { background: rgba(127, 220, 255, 0.16); }
+.menu .muted { padding: 9px 12px; color: var(--ink-dim); }
+
+/* ───────── toasts + start audio ───────── */
+.toasts { position: fixed; top: 74px; left: 50%; translate: -50% 0; z-index: 10; display: flex; flex-direction: column; gap: 8px; width: min(420px, 92vw); }
+.toast { text-align: left; border-radius: 18px; padding: 12px 16px; display: flex; flex-direction: column; gap: 3px; cursor: pointer; animation: rise 0.35s ease-out; }
+.toast strong { font-size: 0.92rem; }
+.toast span { font-size: 0.84rem; color: var(--ink-dim); }
+.toast.error { border-color: rgba(255, 150, 165, 0.55); }
+@keyframes rise { from { opacity: 0; translate: 0 -8px; } }
+.start-audio { position: fixed; left: 50%; top: 50%; translate: -50% -50%; z-index: 20; }
+
+@media (max-width: 520px) {
+  .app { padding-left: 12px; padding-right: 12px; }
+  .chip:not(.ok):not(.owner):not(.guest) { display: none; }
+  .bubble.icon { width: 48px; height: 48px; }
+}
