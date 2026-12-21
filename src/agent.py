@@ -26,6 +26,7 @@ from livekit.agents import (
     TurnHandlingOptions,
     cli,
     function_tool,
+    get_job_context,
     inference,
     mcp,
     room_io,
@@ -121,6 +122,7 @@ class Pravah(Agent):
         # id of the first message from an unrecognised voice; while set, the LLM
         # sees only the instructions and the guest's own part of the conversation
         self._guest_from: str | None = None
+        self._ui_tasks: set[asyncio.Task] = set()  # keeps UI updates alive until sent
         tools = []
         instructions = INSTRUCTIONS
         if BROWSER_ON:
@@ -152,6 +154,28 @@ class Pravah(Agent):
             instructions += "\n" + NO_TOOLS_NOTE
         instructions += "\n" + MEMORY_PLAYBOOK
         super().__init__(instructions=instructions, tools=tools)
+
+    def publish(self, **info: str) -> None:
+        """Show live info in the web UI, e.g. publish(speaker="owner").
+
+        Sent as participant attributes named "pravah.<key>"; the browser reads them from
+        the agent participant. Fire-and-forget, so a slow update never delays a reply.
+        """
+        ctx = get_job_context(required=False)
+        if ctx is None:
+            return
+
+        async def send() -> None:
+            try:
+                await ctx.room.local_participant.set_attributes(
+                    {f"pravah.{k}": v for k, v in info.items()}
+                )
+            except Exception as e:  # console mode has no real room: nothing to update
+                logger.debug("UI update skipped: %s", e)
+
+        task = asyncio.create_task(send())
+        self._ui_tasks.add(task)
+        task.add_done_callback(self._ui_tasks.discard)
 
     async def llm_node(
         self, chat_ctx: ChatContext, tools, model_settings: ModelSettings
@@ -203,6 +227,10 @@ class Pravah(Agent):
     async def on_user_turn_completed(self, turn_ctx, new_message) -> None:
         previous = self.speaker_id
         await self._identify_speaker()
+        if self.voices:  # web UI badge: owner or guest
+            self.publish(
+                speaker="guest" if self.speaker_id == voice_id.UNKNOWN else "owner"
+            )
         if self.speaker_id == voice_id.UNKNOWN:
             if previous != voice_id.UNKNOWN or self._guest_from is None:
                 self._guest_from = new_message.id  # hide everything before this
@@ -304,7 +332,7 @@ def prewarm(proc: JobProcess) -> None:
 server.setup_fnc = prewarm
 
 
-@server.rtc_session()
+@server.rtc_session(agent_name="pravah")  # named: explicit dispatch + Insights
 async def entrypoint(ctx: JobContext) -> None:
     stt, llm, tts = make_stt(), make_llm(), make_tts()
     session = AgentSession(
@@ -337,6 +365,14 @@ async def entrypoint(ctx: JobContext) -> None:
     def _on_user_state(ev):
         if ev.new_state == "speaking":  # chatter between turns isn't the next speaker
             pravah.turn_audio.clear()
+
+    @session.on("conversation_item_added")
+    def _on_item(ev):
+        # web UI latency chip: end of your speech -> first audio of Pravah's reply
+        item = ev.item
+        e2e = (getattr(item, "metrics", None) or {}).get("e2e_latency")
+        if getattr(item, "role", None) == "assistant" and e2e:
+            pravah.publish(latency_ms=str(round(e2e * 1000)))
 
     ctx.add_shutdown_callback(pravah.memory.flush)  # saves this session's memories
     first_user = "owner" if pravah.voices else pravah.speaker_id
