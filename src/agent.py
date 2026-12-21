@@ -32,6 +32,8 @@ from livekit.agents import (
     room_io,
 )
 from livekit.plugins import ai_coustics, silero
+
+import voice_id
 from memory import Memory
 from metrics_log import MetricsLogger
 from prompts import (
@@ -42,8 +44,6 @@ from prompts import (
     NO_TOOLS_NOTE,
     NOTES_PLAYBOOK,
 )
-
-import voice_id
 from providers import describe, make_llm, make_stt, make_tts
 
 load_dotenv(".env.local")
